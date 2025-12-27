@@ -1,0 +1,45 @@
+name: marathon
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: marathon-postgres
+    environment:
+      POSTGRES_DB: marathon_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - '5433:5432'
+    volumes:
+      - marathon_pgdata:/var/lib/postgresql/data
+      # Инициализация схемы (выполнится только при первом создании volume)
+      - ./db/ddl.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./db/dml.sql:/docker-entrypoint-initdb.d/02_seed.sql:ro
+      - ./db/batch_load.sql:/docker-entrypoint-initdb.d/03_batch_load.sql:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build:
+      context: ./backend
+    container_name: marathon-backend
+    environment:
+      # Параметры подключения к БД
+      DB_HOST: postgres
+      DB_PORT: '5432'
+      DB_NAME: marathon_db
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      # Порт API
+      PORT: '8000'
+    ports:
+      - '8000:8000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  marathon_pgdata:
