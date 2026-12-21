@@ -111,39 +111,34 @@ WHERE r.event_id = :event_id
 GROUP BY d.id, d.name, d.length_km
 ORDER BY d.length_km, d.name;
 
--- Среднее время прохождения (по дистанции и мероприятию)
--- Среднее считаем только по не дисквалифицированным и с заполненным временем.
+-- Среднее время и число финишёров. Представление уже исключает дисквалификации.
 SELECT
-  e.id AS event_id,
-  e.name AS event_name,
-  d.id AS distance_id,
-  d.name AS distance_name,
-  count(*) FILTER (WHERE res.disqualified=false AND res.finish_time IS NOT NULL) AS finishers_cnt,
-  make_interval(secs => round(avg(extract(epoch FROM res.finish_time)))::int) AS avg_finish_time
-FROM results res
-JOIN registrations r ON r.id = res.registration_id
-JOIN distances d     ON d.id = r.distance_id
-JOIN events e        ON e.id = r.event_id
-WHERE r.event_id = :event_id
-  AND r.distance_id = :distance_id
-GROUP BY e.id, e.name, d.id, d.name;
+  event_id,
+  event_name,
+  distance_id,
+  distance_name,
+  finishers_cnt,
+  avg_finish_time
+FROM vw_distance_statistics
+WHERE event_id = :event_id
+  AND distance_id = :distance_id;
 
--- ТОП-10 бегунов (по лучшему времени на выбранной дистанции среди всех мероприятий)
+-- Топ-10 бегунов на дистанциях той же длины во всех мероприятиях.
+-- distance_id выбирает эталонную длину, например 10,00 км.
 SELECT
   u.id AS user_id,
   u.full_name,
   u.gender,
   min(res.finish_time) AS best_finish_time,
   count(*) AS finishes_cnt
-FROM results res
-JOIN registrations r ON r.id = res.registration_id
+FROM distances selected
+JOIN distances d    ON d.length_km = selected.length_km
+JOIN registrations r ON r.distance_id = d.id
+JOIN results res     ON res.registration_id = r.id
 JOIN users u         ON u.id = r.user_id
-WHERE r.distance_id = :distance_id
+WHERE selected.id = :distance_id
   AND res.disqualified = FALSE
   AND res.finish_time IS NOT NULL
 GROUP BY u.id, u.full_name, u.gender
-HAVING count(*) >= 1
-ORDER BY best_finish_time ASC
+ORDER BY best_finish_time ASC, u.id ASC
 LIMIT 10;
-
-

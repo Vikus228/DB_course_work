@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f7f5ef" />
+    <title>Пульс трассы — городские забеги</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header class="top">
+      <div class="shell top-inner">
+        <a class="brand" href="./" aria-label="Пульс трассы, главная">
+          <span class="brand-mark" aria-hidden="true"
+            ><i></i><i></i><i></i
+          ></span>
+          Пульс трассы
+        </a>
+        <nav aria-label="Основная навигация">
+          <a href="#events">Забеги</a>
+          <a href="#participants">Участники</a>
+          <a href="/docs" target="_blank" rel="noopener">Swagger</a>
+        </nav>
+        <span class="connection" id="connection" aria-live="polite"
+          ><i></i><span>Проверка базы</span></span
+        >
+      </div>
+    </header>
+
+    <main class="shell">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <p class="eyebrow">
+            <span aria-hidden="true"></span> Система массовых забегов
+          </p>
+          <h1 id="hero-title">Городские<br />забеги</h1>
+          <p class="hero-description">
+            Регистрации, результаты и взносы по каждой дистанции.
+          </p>
+          <a class="button button-dark hero-button" href="#events"
+            >Посмотреть забеги <span aria-hidden="true">↓</span></a
+          >
+        </div>
+        <div class="hero-image">
+          <img
+            src="running.jpg"
+            alt="Бегуны на стадионе"
+            width="1400"
+            height="933"
+            fetchpriority="high"
+          />
+        </div>
+      </section>
+      <p class="notice" id="page-error" role="alert" hidden></p>
+
+      <section class="event-section" id="events" aria-labelledby="event-title">
+        <div class="section-top">
+          <div>
+            <div class="eyebrow">
+              Мероприятие
+              <span class="event-status" id="event-status" hidden></span>
+            </div>
+            <h2 id="event-title">Забеги</h2>
+            <p class="event-meta" id="event-meta"></p>
+          </div>
+          <label class="event-select">
+            <span>Выбрать учебный забег</span>
+            <select id="event-select" disabled>
+              <option>Загрузка…</option>
+            </select>
+          </label>
+        </div>
+        <div class="distance-line">
+          <span>Дистанция</span>
+          <div
+            id="distance-options"
+            class="distances"
+            role="group"
+            aria-label="Дистанция"
+          ></div>
+          <span id="distance-time" class="distance-time"></span>
+        </div>
+        <div class="metrics" aria-label="Сводка дистанции">
+          <div class="metric">
+            <span class="metric-name">Заявки</span
+            ><strong id="metric-registrations">—</strong
+            ><span id="metric-confirmed">Подтверждено —</span>
+          </div>
+          <div class="metric">
+            <span class="metric-name">Финишёры</span
+            ><strong id="metric-finishers">—</strong
+            ><span id="metric-average">Среднее время —</span>
+          </div>
+          <div class="metric">
+            <span class="metric-name">Чистая выручка</span
+            ><strong id="metric-revenue">—</strong
+            ><span id="metric-payments">Успешные оплаты —</span>
+          </div>
+          <div class="metric">
+            <span class="metric-name">Возвраты</span
+            ><strong id="metric-refunds">—</strong
+            ><span id="metric-refund-count">Возвращённые платежи —</span>
+          </div>
+        </div>
+      </section>
+
+      <section
+        class="participants"
+        id="participants"
+        aria-labelledby="participants-title"
+      >
+        <div class="section-top table-heading">
+          <div>
+            <h2 id="participants-title">Участники</h2>
+            <p id="entry-count" class="event-meta" aria-live="polite"></p>
+          </div>
+          <button
+            id="open-registration"
+            class="button button-primary"
+            type="button"
+            disabled
+          >
+            <span aria-hidden="true">+</span> Новая заявка
+          </button>
+        </div>
+        <p id="registration-hint" class="event-meta" hidden></p>
+        <p
+          class="notice notice-success"
+          id="saved-message"
+          role="status"
+          hidden
+        ></p>
+        <div class="table-toolbar">
+          <label class="search">
+            <span class="search-mark" aria-hidden="true"></span>
+            <input
+              type="search"
+              id="search"
+              aria-label="Поиск по имени или номеру"
+              placeholder="Поиск по имени или номеру"
+            />
+          </label>
+          <label class="filter">
+            <span class="visually-hidden">Статус заявки</span>
+            <select id="status-filter">
+              <option value="">Все статусы</option>
+              <option value="confirmed">Подтверждена</option>
+              <option value="pending">Ожидает</option>
+              <option value="cancelled">Отменена</option>
+            </select>
+          </label>
+        </div>
+        <div
+          class="table-scroll"
+          tabindex="0"
+          role="region"
+          aria-label="Таблица участников"
+        >
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">№</th>
+                <th scope="col">Участник</th>
+                <th scope="col">Статус заявки</th>
+                <th scope="col">Оплата</th>
+                <th scope="col">Финиш</th>
+                <th scope="col">Место</th>
+              </tr>
+            </thead>
+            <tbody id="participant-rows">
+              <tr>
+                <td class="empty" colspan="6">Загрузка участников…</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="pagination">
+          <span id="page-label" aria-live="polite"></span>
+          <div>
+            <button
+              type="button"
+              id="previous"
+              class="page-button"
+              aria-label="Предыдущая страница"
+              disabled
+            >
+              ‹
+            </button>
+            <button
+              type="button"
+              id="next"
+              class="page-button"
+              aria-label="Следующая страница"
+              disabled
+            >
+              ›
+            </button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="shell footer-inner">
+        <span>Пульс трассы</span>
+        <p>Курсовой проект · PostgreSQL и FastAPI · Демонстрационные данные</p>
+      </div>
+    </footer>
+
+    <dialog id="registration-dialog" aria-labelledby="dialog-title">
+      <form id="registration-form">
+        <div class="dialog-head">
+          <h2 id="dialog-title">Новая заявка</h2>
+          <button
+            id="close-registration"
+            class="close"
+            type="button"
+            aria-label="Закрыть"
+          >
+            ×
+          </button>
+        </div>
+        <p class="event-meta" id="dialog-context"></p>
+        <div class="name-fields">
+          <label class="form-field"
+            ><span>Имя</span
+            ><input
+              id="registration-first-name"
+              type="text"
+              autocomplete="given-name"
+              maxlength="80"
+              required
+          /></label>
+          <label class="form-field"
+            ><span>Фамилия</span
+            ><input
+              id="registration-last-name"
+              type="text"
+              autocomplete="family-name"
+              maxlength="80"
+              required
+          /></label>
+        </div>
+        <label class="form-field"
+          ><span>Email</span
+          ><input
+            id="registration-email"
+            type="email"
+            autocomplete="email"
+            maxlength="254"
+            required
+        /></label>
+        <p class="event-meta">Стартовый номер присвоится автоматически.</p>
+        <p class="notice" id="form-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button
+            type="button"
+            class="button button-quiet"
+            id="cancel-registration"
+          >
+            Отмена
+          </button>
+          <button
+            type="submit"
+            class="button button-primary"
+            id="submit-registration"
+          >
+            Создать заявку
+          </button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

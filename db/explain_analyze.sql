@@ -1,34 +1,50 @@
-
 \set ON_ERROR_STOP on
-\timing on
-\if :{?event_id} \else \set event_id 1 \endif
 
-DROP INDEX IF EXISTS idx_payments_status_date;
+BEGIN;
 
-EXPLAIN (ANALYZE, BUFFERS)
+-- На небольшом наборе проекта план может отличаться. Для воспроизводимого
+-- сравнения используем временную таблицу с теми же полями и индексами.
+CREATE TEMP TABLE payments_index_demo (
+  payment_status TEXT NOT NULL,
+  payment_date TIMESTAMPTZ NOT NULL,
+  amount NUMERIC(10,2) NOT NULL
+) ON COMMIT DROP;
+
+-- 400 дат, по 1000 платежей на дату. Каждый двадцатый платёж не прошёл.
+INSERT INTO payments_index_demo(payment_status, payment_date, amount)
 SELECT
-  p.payment_status,
-  count(*) AS cnt,
-  sum(p.amount) AS total_amount
-FROM payments p
-JOIN registrations r ON r.id = p.registration_id
-WHERE r.event_id = :event_id
-  AND p.payment_date >= now() - interval '90 days'
-GROUP BY p.payment_status
-ORDER BY cnt DESC;
+  CASE WHEN (i / 400) % 20 = 0 THEN 'failed' ELSE 'paid' END,
+  TIMESTAMPTZ '2025-01-01 00:00:00+00'
+    + (i % 400) * INTERVAL '24 hours'
+    + (i / 400) * INTERVAL '1 second',
+  500 + i % 1000
+FROM generate_series(0, 399999) AS i;
 
-CREATE INDEX idx_payments_status_date ON payments(payment_status, payment_date);
+CREATE INDEX idx_demo_payments_status ON payments_index_demo(payment_status);
+CREATE INDEX idx_demo_payments_date ON payments_index_demo(payment_date);
+ANALYZE payments_index_demo;
 
+\echo 'До составного индекса'
 EXPLAIN (ANALYZE, BUFFERS)
-SELECT
-  p.payment_status,
-  count(*) AS cnt,
-  sum(p.amount) AS total_amount
-FROM payments p
-JOIN registrations r ON r.id = p.registration_id
-WHERE r.event_id = :event_id
-  AND p.payment_date >= now() - interval '90 days'
-GROUP BY p.payment_status
-ORDER BY cnt DESC;
+SELECT payment_date, amount
+FROM payments_index_demo
+WHERE payment_status = 'failed'
+  AND payment_date >= TIMESTAMPTZ '2025-06-01 00:00:00+00'
+  AND payment_date <  TIMESTAMPTZ '2025-07-01 00:00:00+00'
+ORDER BY payment_date
+LIMIT 100;
 
+CREATE INDEX idx_demo_payments_status_date
+  ON payments_index_demo(payment_status, payment_date);
 
+\echo 'После добавления составного индекса'
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT payment_date, amount
+FROM payments_index_demo
+WHERE payment_status = 'failed'
+  AND payment_date >= TIMESTAMPTZ '2025-06-01 00:00:00+00'
+  AND payment_date <  TIMESTAMPTZ '2025-07-01 00:00:00+00'
+ORDER BY payment_date
+LIMIT 100;
+
+COMMIT;

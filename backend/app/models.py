@@ -1,4 +1,4 @@
-from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, ForeignKey, Integer, Text, text
+from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, ForeignKey, Integer, Numeric, Text, Time, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import declarative_base
 
@@ -34,6 +34,18 @@ class Event(Base):
     created_by = Column(BigInteger, ForeignKey("users.id"))
     # В БД: created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
+
+
+class Distance(Base):
+    __tablename__ = "distances"
+
+    id = Column(BigInteger, primary_key=True)
+    event_id = Column(BigInteger, ForeignKey("events.id", ondelete="CASCADE"), nullable=False)
+    name = Column(Text, nullable=False)
+    length_km = Column(Numeric(6, 2), nullable=False)
+    age_limit = Column(Integer, nullable=False, server_default=text("0"))
+    max_participants = Column(Integer)
+    start_time = Column(Time, nullable=False)
 
 
 class Registration(Base):

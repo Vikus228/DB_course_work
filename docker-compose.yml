@@ -12,12 +12,18 @@ services:
       - '5433:5432'
     volumes:
       - marathon_pgdata:/var/lib/postgresql/data
+      # Запуск SQL-скриптов вручную через psql -f внутри контейнера.
+      - ./db:/opt/marathon/db:ro
       # Инициализация схемы (выполнится только при первом создании volume)
       - ./db/ddl.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
-      - ./db/dml.sql:/docker-entrypoint-initdb.d/02_seed.sql:ro
+      - ./db/demo_seed.sql:/docker-entrypoint-initdb.d/02_seed.sql:ro
       - ./db/batch_load.sql:/docker-entrypoint-initdb.d/03_batch_load.sql:ro
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB']
+      test:
+        [
+          'CMD-SHELL',
+          'pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB',
+        ]
       interval: 5s
       timeout: 3s
       retries: 20

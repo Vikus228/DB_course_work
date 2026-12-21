@@ -1,5 +1,5 @@
 -- Батчевая загрузка данных с параметрами и логированием ошибок (PostgreSQL)
--- Требует, чтобы схема уже была применена (db/schema.sql).
+-- Требует, чтобы схема уже была применена (db/ddl.sql).
 
 BEGIN;
 
@@ -39,21 +39,39 @@ DECLARE
   v_batch  INT;
   v_from   INT;
   v_to     INT;
-  v_seed   DOUBLE PRECISION;
+  v_saved_actor TEXT;
+  v_user_prefix TEXT;
+  v_user_ids BIGINT[];
+  v_event_ids BIGINT[];
+  v_distance_ids BIGINT[];
+  v_new_events BIGINT[] := '{}';
+  v_inserted_events BIGINT[];
+  v_user_count INT;
+  v_distance_count INT;
+  v_pair_limit BIGINT;
+  v_pair_from BIGINT;
+  v_pair_to BIGINT := 0;
+  v_bib_base BIGINT;
+  v_inserted INT;
+  v_regs_inserted INT := 0;
 BEGIN
   IF p_batch_size IS NULL OR p_batch_size <= 0 THEN
     RAISE EXCEPTION 'p_batch_size должен быть > 0';
   END IF;
-  IF p_users < 0 OR p_events < 0 OR p_regs < 0 OR p_volunteers < 0 THEN
-    RAISE EXCEPTION 'количества строк не могут быть отрицательными';
+  IF p_users IS NULL OR p_events IS NULL OR p_regs IS NULL OR p_volunteers IS NULL
+      OR p_users < 0 OR p_events < 0 OR p_regs < 0 OR p_volunteers < 0 THEN
+    RAISE EXCEPTION 'количества строк должны быть целыми неотрицательными числами';
+  END IF;
+  IF p_seed IS NULL OR p_clear IS NULL THEN
+    RAISE EXCEPTION 'p_seed и p_clear не могут быть NULL';
   END IF;
 
-  v_seed := ((abs(p_seed) % 1000000)::double precision / 1000000.0);
-  PERFORM setseed(v_seed);
+  PERFORM setseed((abs(p_seed::bigint) % 1000000)::double precision / 1000000.0);
 
-  INSERT INTO load_runs(status, parameters)
+  INSERT INTO load_runs(status, started_at, parameters)
   VALUES (
     'running',
+    clock_timestamp(),
     jsonb_build_object(
       'users', p_users,
       'events', p_events,
@@ -66,33 +84,35 @@ BEGIN
   )
   RETURNING id INTO v_run_id;
 
-  BEGIN
-    PERFORM set_config('app.user_id', '1', false);
-  EXCEPTION WHEN OTHERS THEN
-    NULL;
-  END;
+  -- Генератор действует автоматически. Аудит ведётся с changed_by = NULL,
+  -- в том числе при создании ролей до появления первого пользователя.
+  v_saved_actor := current_setting('app.user_id', true);
+  PERFORM set_config('app.user_id', '', true);
 
   IF p_clear THEN
-    BEGIN
-      TRUNCATE TABLE
-        checkpoint_results,
-        checkpoints,
-        results,
-        payments,
-        registrations,
-        distances,
-        volunteers,
-        events,
-        user_roles,
-        roles,
-        audit_log,
-        users
-      RESTART IDENTITY CASCADE;
-    EXCEPTION WHEN OTHERS THEN
-      PERFORM log_load_error(v_run_id, 'truncate', NULL, NULL, NULL, SQLSTATE, SQLERRM);
-      RAISE;
-    END;
+    TRUNCATE TABLE
+      checkpoint_results,
+      checkpoints,
+      results,
+      payments,
+      registrations,
+      distances,
+      volunteers,
+      events,
+      user_roles,
+      roles,
+      audit_log,
+      users
+    RESTART IDENTITY CASCADE;
+  ELSE
+    -- Сохраняем стабильные наборы ID и резервируем номера для этого прогона.
+    LOCK TABLE users, roles, user_roles, events, distances, checkpoints,
+      registrations, payments, results, checkpoint_results, volunteers
+      IN SHARE ROW EXCLUSIVE MODE;
   END IF;
+
+  v_user_prefix := CASE WHEN p_clear THEN 'user' ELSE 'load-' || v_run_id || '-user' END;
+  SELECT greatest(coalesce(max(bib_number), 0), 0) INTO v_bib_base FROM registrations;
 
   BEGIN
     INSERT INTO roles(role_name, description, is_system)
@@ -108,11 +128,11 @@ BEGIN
   v_batch := 0;
   FOR v_from IN 1..p_users BY p_batch_size LOOP
     v_batch := v_batch + 1;
-    v_to := LEAST(v_from + p_batch_size - 1, p_users);
+    v_to := LEAST(v_from::bigint + p_batch_size - 1, p_users);
     BEGIN
       INSERT INTO users(email, password_hash, full_name, birth_date, gender, phone, is_active)
       SELECT
-        format('user%04s@example.com', gs) AS email,
+        v_user_prefix || lpad(gs::text, greatest(4, length(gs::text)), '0') || '@example.com' AS email,
         md5(random()::text)               AS password_hash,
         format('User %s', gs)             AS full_name,
         (date '1960-01-01' + ((random() * 18250)::int))::date AS birth_date,
@@ -126,21 +146,22 @@ BEGIN
   END LOOP;
 
   BEGIN
-    INSERT INTO user_roles(user_id, role_id, assigned_by)
-    SELECT u.id, (SELECT id FROM roles WHERE role_name='runner'), 1
+    INSERT INTO user_roles(user_id, role_id)
+    SELECT u.id, (SELECT id FROM roles WHERE role_name='runner')
     FROM users u
+    WHERE starts_with(u.email, v_user_prefix)
     ON CONFLICT DO NOTHING;
 
-    INSERT INTO user_roles(user_id, role_id, assigned_by)
-    SELECT u.id, (SELECT id FROM roles WHERE role_name='organizer'), 1
+    INSERT INTO user_roles(user_id, role_id)
+    SELECT u.id, (SELECT id FROM roles WHERE role_name='organizer')
     FROM users u
-    WHERE (u.id % 20 = 0)
+    WHERE starts_with(u.email, v_user_prefix) AND u.id % 20 = 0
     ON CONFLICT DO NOTHING;
 
-    INSERT INTO user_roles(user_id, role_id, assigned_by)
-    SELECT u.id, (SELECT id FROM roles WHERE role_name='admin'), 1
+    INSERT INTO user_roles(user_id, role_id)
+    SELECT u.id, (SELECT id FROM roles WHERE role_name='admin')
     FROM users u
-    WHERE u.id <= 10
+    WHERE starts_with(u.email, v_user_prefix) AND u.id <= 10
     ON CONFLICT DO NOTHING;
   EXCEPTION WHEN OTHERS THEN
     PERFORM log_load_error(v_run_id, 'user_roles', NULL, NULL, NULL, SQLSTATE, SQLERRM);
@@ -149,28 +170,36 @@ BEGIN
   v_batch := 0;
   FOR v_from IN 1..p_events BY p_batch_size LOOP
     v_batch := v_batch + 1;
-    v_to := LEAST(v_from + p_batch_size - 1, p_events);
+    v_to := LEAST(v_from::bigint + p_batch_size - 1, p_events);
     BEGIN
       WITH organizers AS (
-        SELECT DISTINCT ur.user_id
+        SELECT array_agg(DISTINCT ur.user_id ORDER BY ur.user_id) AS ids
         FROM user_roles ur
         JOIN roles ro ON ro.id = ur.role_id
         WHERE ro.role_name IN ('admin','organizer')
+      ), event_dates AS MATERIALIZED (
+        SELECT i, current_date - 30 + (random()*210)::int AS event_date
+        FROM generate_series(v_from, v_to) i
+      ), inserted_events AS (
+        INSERT INTO events(name, event_date, location, description, status, created_by)
+        SELECT
+          format('City Run %s', ed.i),
+          ed.event_date,
+          (ARRAY['Москва','Санкт‑Петербург','Казань','Екатеринбург','Новосибирск','Сочи','Нижний Новгород','Самара'])[1 + (random()*7)::int],
+          'Массовый забег по городу, семейный формат, электронный хронометраж.',
+          CASE
+            WHEN ed.event_date > current_date + 60 THEN 'planned'
+            WHEN ed.event_date >= current_date THEN 'open'
+            WHEN ed.event_date >= current_date - 7 THEN 'closed'
+            ELSE 'finished'
+          END,
+          organizers.ids[1 + floor(random() * cardinality(organizers.ids))::int]
+        FROM event_dates ed
+        CROSS JOIN organizers
+        RETURNING id
       )
-      INSERT INTO events(name, event_date, location, description, status, created_by)
-      SELECT
-        format('City Run %s', i),
-        (current_date - 30 + (random()*210)::int)::date AS event_date,
-        (ARRAY['Москва','Санкт‑Петербург','Казань','Екатеринбург','Новосибирск','Сочи','Нижний Новгород','Самара'])[1 + (random()*7)::int] AS location,
-        'Массовый забег по городу, семейный формат, электронный хронометраж.' AS description,
-        CASE
-          WHEN (current_date - 30 + (random()*210)::int)::date > current_date + 60 THEN 'planned'
-          WHEN (current_date - 30 + (random()*210)::int)::date >= current_date THEN 'open'
-          WHEN (current_date - 30 + (random()*210)::int)::date >= current_date - 7 THEN 'closed'
-          ELSE 'finished'
-        END AS status,
-        (SELECT user_id FROM organizers ORDER BY random() LIMIT 1) AS created_by
-      FROM generate_series(v_from, v_to) i;
+      SELECT coalesce(array_agg(id), '{}') INTO v_inserted_events FROM inserted_events;
+      v_new_events := v_new_events || v_inserted_events;
     EXCEPTION WHEN OTHERS THEN
       PERFORM log_load_error(v_run_id, 'events', v_batch, v_from, v_to, SQLSTATE, SQLERRM);
     END;
@@ -188,7 +217,8 @@ BEGIN
     INSERT INTO distances(event_id, name, length_km, age_limit, max_participants, start_time)
     SELECT e.id, t.name, t.length_km, t.age_limit, t.max_participants, t.start_time
     FROM events e
-    CROSS JOIN dist_template t;
+    CROSS JOIN dist_template t
+    WHERE e.id = ANY(v_new_events);
   EXCEPTION WHEN OTHERS THEN
     PERFORM log_load_error(v_run_id, 'distances', NULL, NULL, NULL, SQLSTATE, SQLERRM);
   END;
@@ -210,69 +240,88 @@ BEGIN
       make_interval(secs => GREATEST(0, (round(d.length_km * m.frac * 600))::int)) AS time_limit,
       m.order_number
     FROM distances d
-    CROSS JOIN marks m;
+    CROSS JOIN marks m
+    WHERE d.event_id = ANY(v_new_events);
   EXCEPTION WHEN OTHERS THEN
     PERFORM log_load_error(v_run_id, 'checkpoints', NULL, NULL, NULL, SQLSTATE, SQLERRM);
   END;
 
+  SELECT ARRAY(SELECT id FROM users ORDER BY random(), id) INTO v_user_ids;
+  SELECT ARRAY(SELECT id FROM distances ORDER BY random(), id) INTO v_distance_ids;
+  SELECT ARRAY(SELECT id FROM events ORDER BY id) INTO v_event_ids;
+  v_user_count := cardinality(v_user_ids);
+  v_distance_count := cardinality(v_distance_ids);
+  v_pair_limit := v_user_count::bigint * v_distance_count;
+
+  -- Перемешиваем списки ID и перебираем пары батчами без повторов.
+  -- Новый проход по пользователям сдвигает индекс дистанции на одну позицию.
   v_batch := 0;
-  FOR v_from IN 1..p_regs BY p_batch_size LOOP
+  WHILE v_regs_inserted < p_regs AND v_pair_to < v_pair_limit LOOP
     v_batch := v_batch + 1;
-    v_to := LEAST(v_from + p_batch_size - 1, p_regs);
+    v_pair_from := v_pair_to;
+    v_pair_to := least(
+      v_pair_from + least(p_batch_size, p_regs - v_regs_inserted),
+      v_pair_limit
+    );
     BEGIN
       WITH candidate AS (
         SELECT
-          gs AS bib,
-          (1 + floor(random() * GREATEST(1, p_users)))::bigint AS user_id,
-          (SELECT id FROM distances ORDER BY random() LIMIT 1) AS distance_id
-        FROM generate_series(v_from, v_to) gs
-      ),
-      dedup AS (
-        SELECT DISTINCT ON (user_id, distance_id) bib, user_id, distance_id
-        FROM candidate
-        ORDER BY user_id, distance_id, bib
-      ),
-      joined AS (
+          gs,
+          v_user_ids[1 + (gs % v_user_count)::int] AS user_id,
+          v_distance_ids[1 + ((gs % v_user_count + gs / v_user_count) % v_distance_count)::int] AS distance_id
+        FROM generate_series(v_pair_from, v_pair_to - 1) gs
+      ), joined AS (
         SELECT
-          d.bib,
-          d.user_id,
-          d.distance_id,
-          ds.event_id,
+          c.user_id,
+          c.distance_id,
+          d.event_id,
           e.event_date,
+          v_bib_base + v_regs_inserted + row_number() OVER (ORDER BY c.gs) AS bib,
           random() AS rnd
-        FROM dedup d
-        JOIN distances ds ON ds.id = d.distance_id
-        JOIN events e ON e.id = ds.event_id
+        FROM candidate c
+        JOIN distances d ON d.id = c.distance_id
+        JOIN events e ON e.id = d.event_id
+        WHERE NOT EXISTS (
+          SELECT 1 FROM registrations r
+          WHERE r.user_id = c.user_id AND r.distance_id = c.distance_id
+        )
       )
       INSERT INTO registrations(user_id, event_id, distance_id, registration_date, status, bib_number, medical_approved)
       SELECT
         j.user_id,
         j.event_id,
         j.distance_id,
-        (j.event_date::timestamptz - make_interval(days => (1 + (random()*60)::int))) AS registration_date,
+        (j.event_date::timestamptz - make_interval(days => (1 + (random()*60)::int))),
         CASE
           WHEN j.rnd < 0.10 THEN 'pending'
           WHEN j.rnd < 0.15 THEN 'cancelled'
           ELSE 'confirmed'
-        END AS status,
-        j.bib::int AS bib_number,
-        (j.rnd >= 0.15) AND (random() < 0.90) AS medical_approved
-      FROM joined j
-      ON CONFLICT DO NOTHING;
+        END,
+        j.bib::int,
+        (j.rnd >= 0.15) AND (random() < 0.90)
+      FROM joined j;
+      GET DIAGNOSTICS v_inserted = ROW_COUNT;
+      v_regs_inserted := v_regs_inserted + v_inserted;
     EXCEPTION WHEN OTHERS THEN
-      PERFORM log_load_error(v_run_id, 'registrations', v_batch, v_from, v_to, SQLSTATE, SQLERRM);
+      PERFORM log_load_error(v_run_id, 'registrations', v_batch, NULL, NULL, SQLSTATE, SQLERRM);
+      EXIT;
     END;
   END LOOP;
 
+  IF v_regs_inserted < p_regs THEN
+    PERFORM log_load_error(v_run_id, 'registrations', p_message =>
+      format('Запрошено регистраций: %s. Добавлено: %s.', p_regs, v_regs_inserted));
+  END IF;
+
   v_batch := 0;
-  FOR v_from IN 1..CEIL(p_regs::numeric / p_batch_size)::int BY 1 LOOP
+  FOR v_from IN 1..CEIL(v_regs_inserted::numeric / p_batch_size)::int BY 1 LOOP
     v_batch := v_batch + 1;
     BEGIN
       WITH reg AS (
         SELECT r.id AS registration_id, r.registration_date, d.length_km
         FROM registrations r
         JOIN distances d ON d.id = r.distance_id
-        WHERE r.status = 'confirmed'
+        WHERE r.status = 'confirmed' AND r.bib_number > v_bib_base
         ORDER BY r.id
         OFFSET (v_batch - 1) * p_batch_size
         LIMIT p_batch_size
@@ -327,6 +376,8 @@ BEGIN
       JOIN events e ON e.id = d.event_id
       JOIN payments p ON p.registration_id = r.id AND p.payment_status = 'paid'
       WHERE r.status = 'confirmed'
+        AND r.bib_number > v_bib_base
+        AND e.event_date < current_date
     ),
     base AS (
       SELECT
@@ -345,24 +396,34 @@ BEGIN
         disq,
         make_interval(secs => GREATEST(1, round(length_km * pace_sec)::int)) AS finish_time
       FROM base
-    ),
-    ranked AS (
-      SELECT
-        wt.*,
-        u.gender,
-        CASE WHEN disq THEN NULL
-             ELSE dense_rank() OVER (PARTITION BY event_id, distance_id ORDER BY extract(epoch FROM finish_time))
-        END AS place_overall,
-        CASE WHEN disq THEN NULL
-             ELSE dense_rank() OVER (PARTITION BY event_id, distance_id, u.gender ORDER BY extract(epoch FROM finish_time))
-        END AS place_gender
-      FROM with_time wt
-      JOIN users u ON u.id = wt.user_id
     )
-    INSERT INTO results(registration_id, finish_time, place_overall, place_gender, disqualified)
-    SELECT registration_id, finish_time, place_overall, place_gender, disq
+    INSERT INTO results(registration_id, finish_time, disqualified)
+    SELECT registration_id, finish_time, disq
+    FROM with_time;
+
+    -- На дистанции могут уже быть результаты предыдущих прогонов.
+    WITH affected_distances AS (
+      SELECT DISTINCT r.distance_id
+      FROM results res
+      JOIN registrations r ON r.id = res.registration_id
+      WHERE r.bib_number > v_bib_base
+    ), ranked AS (
+      SELECT
+        res.id,
+        dense_rank() OVER (PARTITION BY r.distance_id ORDER BY res.finish_time) AS place_overall,
+        dense_rank() OVER (PARTITION BY r.distance_id, u.gender ORDER BY res.finish_time) AS place_gender
+      FROM results res
+      JOIN registrations r ON r.id = res.registration_id
+      JOIN users u ON u.id = r.user_id
+      JOIN affected_distances ad ON ad.distance_id = r.distance_id
+      WHERE NOT res.disqualified AND res.finish_time IS NOT NULL
+    )
+    UPDATE results res
+    SET place_overall = ranked.place_overall, place_gender = ranked.place_gender
     FROM ranked
-    ON CONFLICT (registration_id) DO NOTHING;
+    WHERE res.id = ranked.id
+      AND (res.place_overall, res.place_gender) IS DISTINCT FROM
+          (ranked.place_overall, ranked.place_gender);
   EXCEPTION WHEN OTHERS THEN
     PERFORM log_load_error(v_run_id, 'results', NULL, NULL, NULL, SQLSTATE, SQLERRM);
   END;
@@ -377,7 +438,7 @@ BEGIN
       FROM results res
       JOIN registrations reg ON reg.id = res.registration_id
       JOIN distances d ON d.id = reg.distance_id
-      WHERE res.disqualified = FALSE
+      WHERE res.disqualified = FALSE AND reg.bib_number > v_bib_base
     ),
     cp AS (
       SELECT c.id AS checkpoint_id, c.distance_id, c.km_mark
@@ -413,14 +474,14 @@ BEGIN
   v_batch := 0;
   FOR v_from IN 1..p_volunteers BY p_batch_size LOOP
     v_batch := v_batch + 1;
-    v_to := LEAST(v_from + p_batch_size - 1, p_volunteers);
+    v_to := LEAST(v_from::bigint + p_batch_size - 1, p_volunteers);
     BEGIN
       INSERT INTO volunteers(full_name, phone, role, event_id, assigned_at)
       SELECT
         format('Volunteer %s', gs) AS full_name,
         '+7' || lpad(((random()*9999999999)::bigint)::text, 10, '0') AS phone,
         (ARRAY['выдача стартовых пакетов','пункт питания','контроль трассы','инфо‑стойка','мед. помощь'])[1 + (random()*4)::int] AS role,
-        (SELECT id FROM events ORDER BY random() LIMIT 1) AS event_id,
+        v_event_ids[1 + floor(random() * cardinality(v_event_ids))::int] AS event_id,
         now() - make_interval(days => (random()*30)::int, secs => (random()*86400)::int) AS assigned_at
       FROM generate_series(v_from, v_to) gs;
     EXCEPTION WHEN OTHERS THEN
@@ -430,16 +491,11 @@ BEGIN
 
   UPDATE load_runs
   SET
-    finished_at = now(),
+    finished_at = clock_timestamp(),
     status = CASE WHEN EXISTS (SELECT 1 FROM load_errors WHERE run_id = v_run_id) THEN 'partial' ELSE 'success' END
   WHERE id = v_run_id;
 
-EXCEPTION WHEN OTHERS THEN
-  IF v_run_id IS NOT NULL THEN
-    PERFORM log_load_error(v_run_id, 'fatal', NULL, NULL, NULL, SQLSTATE, SQLERRM);
-    UPDATE load_runs SET finished_at = now(), status = 'failed' WHERE id = v_run_id;
-  END IF;
-  RAISE;
+  PERFORM set_config('app.user_id', coalesce(v_saved_actor, ''), true);
 END;
 $$;
 

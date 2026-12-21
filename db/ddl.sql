@@ -405,13 +405,7 @@ SELECT
   coalesce(sum(p.amount) FILTER (WHERE p.payment_status='refunded'), 0) AS amount_refunded,
   coalesce(sum(p.amount), 0) AS amount_all_statuses,
 
-  coalesce(
-    sum(CASE
-      WHEN p.payment_status='paid' THEN p.amount
-      WHEN p.payment_status='refunded' THEN -p.amount
-      ELSE 0
-    END),
-  0) AS net_revenue
+  coalesce(sum(p.amount) FILTER (WHERE p.payment_status = 'paid'), 0) AS net_revenue
 FROM registrations r
 JOIN events e    ON e.id = r.event_id
 JOIN distances d ON d.id = r.distance_id

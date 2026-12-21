@@ -10,7 +10,7 @@ ON CONFLICT (role_name) DO NOTHING;
 
 INSERT INTO users(email, password_hash, full_name, birth_date, gender, phone, is_active)
 SELECT
-  format('user%04s@example.com', gs) AS email,
+  'user' || lpad(gs::text, 4, '0') || '@example.com' AS email,
   md5(random()::text)               AS password_hash,
   format('User %s', gs)             AS full_name,
   (date '1960-01-01' + ((random() * 18250)::int))::date AS birth_date, -- up to ~2010
@@ -52,7 +52,7 @@ ON CONFLICT DO NOTHING;
 
 
 WITH organizers AS (
-  SELECT DISTINCT ur.user_id
+  SELECT array_agg(DISTINCT ur.user_id ORDER BY ur.user_id) AS ids
   FROM user_roles ur
   JOIN roles ro ON ro.id = ur.role_id
   WHERE ro.role_name IN ('admin','organizer')
@@ -61,8 +61,9 @@ base AS (
   SELECT
     gs AS i,
     (current_date - 30 + (random()*210)::int)::date AS event_date,
-    (SELECT user_id FROM organizers ORDER BY random() LIMIT 1) AS created_by
+    organizers.ids[1 + floor(random() * cardinality(organizers.ids))::int] AS created_by
   FROM generate_series(1, 200) gs
+  CROSS JOIN organizers
 )
 INSERT INTO events(name, event_date, location, description, status, created_by)
 SELECT
@@ -131,7 +132,7 @@ dedup AS (
   ORDER BY user_id, distance_id, bib
 ),
 picked AS (
-  SELECT * FROM dedup LIMIT 7000
+  SELECT * FROM dedup ORDER BY random() LIMIT 7000
 ),
 joined AS (
   SELECT
@@ -244,10 +245,10 @@ ranked AS (
     wt.*,
     u.gender,
     CASE WHEN disq THEN NULL
-         ELSE dense_rank() OVER (PARTITION BY event_id, distance_id ORDER BY extract(epoch FROM finish_time))
+         ELSE dense_rank() OVER (PARTITION BY event_id, distance_id, disq ORDER BY extract(epoch FROM finish_time))
     END AS place_overall,
     CASE WHEN disq THEN NULL
-         ELSE dense_rank() OVER (PARTITION BY event_id, distance_id, u.gender ORDER BY extract(epoch FROM finish_time))
+         ELSE dense_rank() OVER (PARTITION BY event_id, distance_id, u.gender, disq ORDER BY extract(epoch FROM finish_time))
     END AS place_gender
   FROM with_time wt
   JOIN users u ON u.id = wt.user_id

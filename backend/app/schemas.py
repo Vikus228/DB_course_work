@@ -1,4 +1,5 @@
-from datetime import date, datetime
+from datetime import date, datetime, time
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -87,6 +88,17 @@ class RegistrationCreate(RegistrationBase):
     registration_date: datetime | None = None
 
 
+class RegistrationFromForm(BaseModel):
+    event_id: int = Field(gt=0)
+    distance_id: int = Field(gt=0)
+    first_name: str = Field(min_length=1, max_length=80)
+    last_name: str = Field(min_length=1, max_length=80)
+    email: str = Field(min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+    class Config:
+        str_strip_whitespace = True
+
+
 class RegistrationUpdate(BaseModel):
     status: Literal["pending", "confirmed", "cancelled"] | None = None
     medical_approved: bool | None = None
@@ -107,3 +119,12 @@ class BatchImportRequest(BaseModel):
     registrations: list[RegistrationCreate]
 
 
+
+class DistanceOut(BaseModel):
+    id: int
+    name: str
+    length_km: Decimal
+    start_time: time
+
+    class Config:
+        from_attributes = True

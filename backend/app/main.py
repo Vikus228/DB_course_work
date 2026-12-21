@@ -1,20 +1,25 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import Depends, FastAPI, HTTPException
-from sqlalchemy import bindparam, text
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import bindparam, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, insert
 
 from app import __version__
 from app.db import SessionLocal, engine
-from app.models import Event, Registration, User
+from app.models import Distance, Event, Registration, User
 from app.schemas import (
     BatchImportRequest,
+    DistanceOut,
     EventCreate,
     EventOut,
     EventUpdate,
     RegistrationCreate,
+    RegistrationFromForm,
     RegistrationOut,
     RegistrationUpdate,
     UserCreate,
@@ -116,6 +121,31 @@ def list_events(limit: int = 20, offset: int = 0, db: Session = Depends(get_db))
     return db.query(Event).order_by(Event.event_date.desc(), Event.id.desc()).offset(offset).limit(limit).all()
 
 
+@app.get("/api/demo/events")
+def list_demo_events(db: Session = Depends(get_db)):
+    query = (
+        select(
+            Event.id, Event.name, Event.event_date, Event.location, Event.status,
+            ((Event.status == "open") & (Event.event_date >= func.current_date())).label("registration_open"),
+        )
+        .where(Event.description.startswith("demo:pulse:"))
+        .order_by(Event.event_date, Event.id)
+    )
+    return db.execute(query).mappings().all()
+
+
+@app.get("/api/events/{event_id}/distances", response_model=list[DistanceOut])
+def list_distances(event_id: int, db: Session = Depends(get_db)):
+    if db.get(Event, event_id) is None:
+        raise HTTPException(status_code=404, detail="event not found")
+    return (
+        db.query(Distance)
+        .filter(Distance.event_id == event_id)
+        .order_by(Distance.length_km, Distance.id)
+        .all()
+    )
+
+
 @app.get("/api/events/{event_id}", response_model=EventOut)
 def get_event(event_id: int, db: Session = Depends(get_db)):
     obj = db.get(Event, event_id)
@@ -187,8 +217,68 @@ def get_registration(registration_id: int, db: Session = Depends(get_db)):
     return obj
 
 
+def require_open_event(db: Session, event_id: int, distance_id: int) -> None:
+    event = db.scalar(select(Event).where(Event.id == event_id).with_for_update(read=True))
+    if event is None:
+        raise HTTPException(status_code=404, detail="event_not_found")
+    today = db.scalar(select(func.current_date()))
+    if event.status != "open" or event.event_date < today:
+        raise HTTPException(status_code=409, detail="registration_closed")
+    distance = db.get(Distance, distance_id)
+    if distance is None or distance.event_id != event_id:
+        raise HTTPException(status_code=400, detail="invalid_event_distance")
+
+
+@app.post("/api/demo/registrations", response_model=RegistrationOut, status_code=201)
+def register_from_form(payload: RegistrationFromForm, db: Session = Depends(get_db)):
+    require_open_event(db, payload.event_id, payload.distance_id)
+    # Сериализуем выдачу свободного номера с обычными вставками и пакетным импортом.
+    db.execute(text("LOCK TABLE registrations IN SHARE ROW EXCLUSIVE MODE"))
+    email = payload.email.lower()
+    full_name = " ".join((payload.first_name + " " + payload.last_name).split())
+    matching_users = db.scalars(select(User).where(func.lower(User.email) == email).limit(2)).all()
+    if not matching_users:
+        user = db.scalars(
+            insert(User).values(email=email, full_name=full_name, password_hash="!")
+            .on_conflict_do_nothing(index_elements=[User.email])
+            .returning(User)
+        ).first()
+        if user is None:
+            user = db.scalar(select(User).where(User.email == email))
+    else:
+        if len(matching_users) > 1:
+            raise HTTPException(status_code=409, detail="email_ambiguous")
+        user = matching_users[0]
+
+    if " ".join(user.full_name.split()).casefold() != full_name.casefold():
+        raise HTTPException(status_code=409, detail="email_name_mismatch")
+
+    last_bib = db.scalar(select(func.max(Registration.bib_number))) or 0
+    if last_bib >= 2147483647:
+        raise HTTPException(status_code=409, detail="bib_number_exhausted")
+    obj = Registration(
+        user_id=user.id,
+        event_id=payload.event_id,
+        distance_id=payload.distance_id,
+        bib_number=max(last_bib, 0) + 1,
+        status="pending",
+    )
+    db.add(obj)
+    try:
+        db.commit()
+    except IntegrityError as error:
+        constraint = error.orig.diag.constraint_name
+        db.rollback()
+        if constraint == "uq_reg_user_distance":
+            raise HTTPException(status_code=409, detail="duplicate_registration") from error
+        raise HTTPException(status_code=400, detail="registration_integrity_error") from error
+    db.refresh(obj)
+    return obj
+
+
 @app.post("/api/registrations", response_model=RegistrationOut, status_code=201)
 def create_registration(payload: RegistrationCreate, db: Session = Depends(get_db)):
+    require_open_event(db, payload.event_id, payload.distance_id)
     obj = Registration(**payload.model_dump())
     db.add(obj)
     try:
@@ -313,6 +403,7 @@ def batch_import(payload: BatchImportRequest, db: Session = Depends(get_db)):
     try:
         with db.begin():
             for it in items:
+                require_open_event(db, it.event_id, it.distance_id)
                 db.add(Registration(**it.model_dump()))
     except Exception as e:
         db.rollback()
@@ -343,5 +434,8 @@ def batch_import(payload: BatchImportRequest, db: Session = Depends(get_db)):
         db.commit()
     return {"status": "ok", "inserted": len(items), "run_id": run_id}
 
-
-
+app.mount(
+    "/demo",
+    StaticFiles(directory=Path(__file__).with_name("demo"), html=True),
+    name="demo",
+)

@@ -1,117 +1,139 @@
-# Курсовой проект по БД: «Система массовых забегов»
+# Пульс трассы
 
-База данных рассчитана на **PostgreSQL 14+**.
+Курсовой проект «Система массовых забегов». Сайт на FastAPI показывает заявки, оплаты и результаты из PostgreSQL. В демонстрационной базе восемь учебных забегов. У каждого три дистанции с заявками. У завершённых забегов есть результаты, у будущих с открытой регистрацией можно подать заявку.
 
-## Что внутри
+## Запуск на Mac
 
-- `db/ddl.sql` — создание таблиц, ограничений, индексов, триггеров аудита (DDL)
-- `db/dml.sql` — заполнение тестовыми данными (DML)
-- `db/batch_load.sql` — батчевая загрузка с параметрами + лог ошибок (таблицы `load_runs`/`load_errors`)
-- `db/run_batch_load.sql` — удобный запуск батч-загрузки через `psql -v ...`
-- `db/queries.sql` — готовые JOIN/агрегатные запросы для отчётов
-- `db/explain_analyze.sql` — сценарий EXPLAIN ANALYZE “до/после индекса”
-- `backend/` — Backend API (FastAPI) для работы с БД из приложения
-
-## Быстрый запуск (через psql)
-
-1. Создайте БД (один раз):
+1. Открой Docker Desktop и дождись готовности Docker.
+2. В терминале перейди в папку `marathon-demo`, где лежит `docker-compose.yml`.
+3. Выполни команду:
 
 ```bash
-createdb marathon_db
+docker compose up -d --build --wait
 ```
 
-2. Примените схему и заполнение:
+4. Открой сайт по адресу [http://localhost:8000/demo/](http://localhost:8000/demo/). На странице должна появиться отметка «База подключена». Документация API находится по адресу [http://localhost:8000/docs](http://localhost:8000/docs).
+
+При первом старте на новом томе Docker создаёт базу `marathon_db`, применяет `db/ddl.sql`, загружает `db/demo_seed.sql` и устанавливает процедуру из `db/batch_load.sql`. Для этого режима нужны Docker Desktop и терминал.
+
+## Порядок демонстрации сайта
+
+1. Выбери завершённый забег, например «Невский полумарафон». Сравни 5 и 10 км. Покажи, что для каждой дистанции свой список участников, среднее время, выручка и возвраты.
+2. Покажи, что кнопка регистрации на завершённом забеге заблокирована. API также проверяет, что статус мероприятия `open`, дата не прошла и дистанция принадлежит мероприятию.
+3. Выбери будущий забег из группы «Регистрация открыта», например «Забег на Воробьёвых горах». Выбери дистанцию и нажми «Новая заявка».
+4. Введи демонстрационные данные, например **Анна Смирнова** и **anna.defense@example.test**. Приложение находит профиль по email или создаёт его, выделяет свободный стартовый номер и записывает заявку со статусом `pending`. Запомни номер из сообщения на сайте.
+5. Покажи, что заявка выделена в таблице и счётчик вырос. Оплата и результат в новой заявке появятся после добавления соответствующих записей.
+6. Повтори подачу с тем же email на ту же дистанцию. База отклонит дубль по `UNIQUE (user_id, distance_id)`. На другую дистанцию того же мероприятия записаться можно.
+
+## Как открыть базу и показать новую заявку
+
+На Mac в папке проекта открой клиент `psql` внутри контейнера:
 
 ```bash
-psql -d marathon_db -f db/ddl.sql
-psql -d marathon_db -f db/dml.sql
+docker compose exec postgres psql -U postgres -d marathon_db
 ```
 
-3. Проверка объёмов:
+Когда увидишь приглашение `marathon_db=#`, выполни:
+
+```text
+\pset pager off
+\dt
+\d registrations
+\d payments
+\dv
+```
+
+- `\dt` выводит таблицы. Покажи `events` → `distances` → `registrations` и связанные оплаты и результаты.
+- `\d registrations` показывает поля, индексы и ограничения. Объясни, что `uq_reg_user_distance` защищает от двойной заявки, а `fk_reg_distance_event` проверяет принадлежность дистанции мероприятию.
+- `\d payments` показывает уникальность `registration_id`. В модели у заявки может быть одна строка оплаты или пока ни одной.
+- `\dv` перечисляет три представления. `\d+ vw_financial_report` выводит определение финансового отчёта.
+
+Найди заявку из шага 4. Вместо `123456` подставь присвоенный номер:
+
+```sql
+SELECT registration_id, bib_number, full_name, event_name,
+       distance_name, registration_status, payment_status, finish_time
+FROM vw_participants_results
+WHERE bib_number = 123456;
+```
+
+В БД должны быть те же имя, номер и дистанция, что на сайте. Статус будет `pending`, а поля оплаты и финиша пока пустые. `LEFT JOIN` сохраняет заявку в представлении, даже если у неё ещё нет зависимых строк.
+
+Для выхода из `psql` введи `\q`.
+
+## Как показать индексы
+
+В `psql` можно посмотреть определения индексов:
+
+```sql
+SELECT tablename, indexname, indexdef
+FROM pg_indexes
+WHERE schemaname = 'public'
+  AND tablename IN ('registrations', 'payments')
+ORDER BY tablename, indexname;
+```
+
+Покажи два индекса:
+
+- `idx_registrations_event_distance_status` по `(event_id, distance_id, status)` помогает выбирать заявки конкретного забега и дистанции, при необходимости со статусом.
+- `idx_payments_status_date` по `(payment_status, payment_date)` подходит для запроса с одним статусом и диапазоном дат. Внутри одного статуса записи уже упорядочены по дате.
+
+Уникальные ограничения и первичные ключи PostgreSQL обеспечивает индексами. Например, `UNIQUE (registration_id)` в `payments` уже создаёт индекс, пригодный для поиска оплаты по заявке.
+
+## Как запустить EXPLAIN ANALYZE и показать улучшение
+
+Выйди из `psql` через `\q`. Из обычного терминала в папке проекта выполни:
 
 ```bash
-psql -d marathon_db -c "\dt+"
-psql -d marathon_db -c "select 'users' t, count(*) from users
-union all select 'roles', count(*) from roles
-union all select 'user_roles', count(*) from user_roles
-union all select 'events', count(*) from events
-union all select 'distances', count(*) from distances
-union all select 'checkpoints', count(*) from checkpoints
-union all select 'registrations', count(*) from registrations
-union all select 'payments', count(*) from payments
-union all select 'results', count(*) from results
-union all select 'checkpoint_results', count(*) from checkpoint_results
-union all select 'volunteers', count(*) from volunteers
-union all select 'audit_log', count(*) from audit_log
-order by 1;"
+docker compose exec -T postgres psql -U postgres -d marathon_db \
+  -f /opt/marathon/db/explain_analyze.sql
 ```
 
-## Запуск через Docker (если нет локального PostgreSQL)
+Сценарий создаёт **временную** таблицу с 400 000 тестовых платежей. Он дважды выполняет один и тот же запрос: первые 100 неудачных платежей за июнь в порядке даты. Первый план строится при наличии отдельных индексов по статусу и дате. Перед вторым добавляется индекс по паре `(payment_status, payment_date)`. Рабочие таблицы и индексы проекта при этом сохраняются.
 
-В репозитории есть `docker-compose.yml`.
+| Строка плана                        | До составного индекса                                                     | После                                        |
+| ----------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------- |
+| `Index Scan using ...`              | В контрольном прогоне использован `idx_demo_payments_date`.               | Использован `idx_demo_payments_status_date`. |
+| `Index Cond`                        | Диапазон дат.                                                             | Статус `failed` и диапазон дат.              |
+| `Filter` и `Rows Removed by Filter` | Статус проверяется отдельно. Отброшено 1881 строка в контрольном прогоне. | Отдельный фильтр статуса исчез.              |
+| `Buffers`                           | 1989 обращений к буферам в контрольном прогоне.                           | 104 обращения.                               |
+
+Время и план на твоём компьютере могут отличаться. На защите прочитай фактические `Index Cond`, `Rows Removed by Filter` и `Buffers` из своего запуска. `EXPLAIN` оценивает план, а `EXPLAIN (ANALYZE, BUFFERS)` выполняет запрос и показывает фактическую работу.
+
+Для собственного запроса можно выполнить в `psql`:
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT *
+FROM vw_participants_results
+WHERE registration_id = 1;
+```
+
+На маленькой таблице PostgreSQL иногда выбирает `Seq Scan`. Это допустимый выбор планировщика, если чтение таблицы целиком обходится дешевле обращения к индексу.
+
+## Где что лежит
+
+| Файл                                         | Назначение                                                         |
+| -------------------------------------------- | ------------------------------------------------------------------ |
+| `docker-compose.yml`                         | Запуск PostgreSQL и FastAPI.                                       |
+| `db/ddl.sql`                                 | Таблицы, ограничения, индексы, представления и аудит.              |
+| `db/demo_seed.sql`                           | Восемь учебных забегов для сайта.                                  |
+| `db/dml.sql`                                 | Исходный сценарий массового заполнения для курсовой.               |
+| `db/batch_load.sql`, `db/run_batch_load.sql` | Процедура параметризованной батчевой генерации и её запуск.        |
+| `db/queries.sql`                             | Запросы для демонстрации SQL.                                      |
+| `db/explain_analyze.sql`                     | Сравнение планов запроса до и после добавления составного индекса. |
+| `backend/app/demo/`                          | Страница сайта, стили и клиентский JavaScript.                     |
+
+## Если сайт не открывается
 
 ```bash
-docker compose up -d
-docker exec -i marathon-postgres psql -U postgres -d marathon_db < db/ddl.sql
-docker exec -i marathon-postgres psql -U postgres -d marathon_db -v users=1000 -v events=200 -v regs=7000 -v volunteers=700 -v batch=500 -v seed=42 -v clear=true < db/run_batch_load.sql
+docker compose ps
+docker compose logs backend --tail 60
+docker compose logs postgres --tail 60
 ```
 
-## Docker Compose: 2 контейнера (PostgreSQL + Backend API)
+Если нет учебных забегов, выполни команду `demo_seed.sql` из раздела об обновлении базы. Если терминал macOS пишет `psql: command not found`, запускай клиент через `docker compose exec postgres psql`.
 
-В `docker-compose.yml` **обязательно**:
+Завершить демонстрацию и остановить контейнеры можно командой `docker compose stop`. Данные останутся в томе.
 
-- **`services`**: минимум 2 сервиса (`postgres`, `backend`)
-- **`environment`**: параметры БД (в `postgres`) и параметры подключения (в `backend`)
-- **`ports`**: публикация портов (обычно `5432` и `8000`)
-- **`volumes`**: как минимум volume для данных Postgres (`/var/lib/postgresql/data`)
-- **`depends_on` + healthcheck**: чтобы backend стартовал после готовности БД
-
-Проверка:
-
-- `http://localhost:8000/health`
-- `http://localhost:8000/db-health`
-
-Swagger (FastAPI):
-
-- `http://localhost:8000/docs`
-- `http://localhost:8000/openapi.json`
-
-Минимальные endpoints (CRUD):
-
-- `GET/POST/PATCH/DELETE /api/users`
-- `GET/POST/PATCH/DELETE /api/events`
-- `GET/POST/PATCH/DELETE /api/registrations`
-
-Отчёты/аналитика (сложные SQL через VIEW):
-
-- `GET /api/reports/participants-results`
-- `GET /api/reports/distance-statistics`
-- `GET /api/reports/financial`
-
-Вызов функции БД:
-
-- `POST /api/db/batch-load`
-
-Batch-import (транзакционно, с логированием в `load_runs/load_errors`):
-
-- `POST /api/batch-import`
-
-## Запросы (JOIN и агрегаты)
-
-```bash
-psql -d marathon_db -v event_id=1 -v distance_id=1 -f db/queries.sql
-```
-
-## VIEW (представления)
-
-После применения `db/schema.sql` доступны:
-
-- `vw_participants_results` — участники + результаты + оплата (по регистрации)
-- `vw_distance_statistics` — статистика по дистанциям (event+distance)
-- `vw_financial_report` — финансовый отчёт (event+distance)
-
-## EXPLAIN ANALYZE (оптимизация)
-
-```bash
-psql -d marathon_db -v event_id=1 -f db/explain_analyze.sql
-```
+Фото на главной странице — [Unsplash](https://images.unsplash.com/photo-1552674605-db6ffd4facb5).

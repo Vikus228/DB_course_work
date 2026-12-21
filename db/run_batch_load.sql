@@ -10,7 +10,7 @@
 \if :{?clear} \else \set clear true \endif
 
 -- создаём/обновляем процедуры (безопасно: CREATE OR REPLACE)
-\i db/batch_load.sql
+\ir batch_load.sql
 
 CALL batch_load(
   p_users      => :users,
