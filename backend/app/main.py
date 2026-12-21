@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import JSONB, insert
 
 from app import __version__
+from app.crud import make_crud_router
 from app.db import SessionLocal, engine
 from app.models import Distance, Event, Registration, User
 from app.schemas import (
@@ -57,14 +59,20 @@ def db_health():
 # =========================
 # CRUD: users
 # =========================
-@app.get("/api/users", response_model=list[UserOut])
-def list_users(limit: int = 20, offset: int = 0, db: Session = Depends(get_db)):
-    limit = max(1, min(limit, 200))
-    offset = max(0, offset)
-    return db.query(User).order_by(User.id.asc()).offset(offset).limit(limit).all()
+@app.get("/api/users", tags=["users"], response_model=list[UserOut])
+def list_users(
+    limit: int = 20, offset: int = 0, email: str | None = None, full_name: str | None = None,
+    db: Session = Depends(get_db),
+):
+    query = db.query(User)
+    if email is not None:
+        query = query.filter(func.lower(User.email) == email.strip().lower())
+    if full_name is not None:
+        query = query.filter(User.full_name.icontains(full_name, autoescape=True))
+    return query.order_by(User.id.asc()).offset(max(0, offset)).limit(max(1, min(limit, 200))).all()
 
 
-@app.get("/api/users/{user_id}", response_model=UserOut)
+@app.get("/api/users/{user_id}", tags=["users"], response_model=UserOut)
 def get_user(user_id: int, db: Session = Depends(get_db)):
     obj = db.get(User, user_id)
     if not obj:
@@ -72,7 +80,7 @@ def get_user(user_id: int, db: Session = Depends(get_db)):
     return obj
 
 
-@app.post("/api/users", response_model=UserOut, status_code=201)
+@app.post("/api/users", tags=["users"], response_model=UserOut, status_code=201)
 def create_user(payload: UserCreate, db: Session = Depends(get_db)):
     obj = User(**payload.model_dump())
     db.add(obj)
@@ -85,7 +93,7 @@ def create_user(payload: UserCreate, db: Session = Depends(get_db)):
     return obj
 
 
-@app.patch("/api/users/{user_id}", response_model=UserOut)
+@app.patch("/api/users/{user_id}", tags=["users"], response_model=UserOut)
 def update_user(user_id: int, payload: UserUpdate, db: Session = Depends(get_db)):
     obj = db.get(User, user_id)
     if not obj:
@@ -101,7 +109,7 @@ def update_user(user_id: int, payload: UserUpdate, db: Session = Depends(get_db)
     return obj
 
 
-@app.delete("/api/users/{user_id}", status_code=204)
+@app.delete("/api/users/{user_id}", tags=["users"], status_code=204)
 def delete_user(user_id: int, db: Session = Depends(get_db)):
     obj = db.get(User, user_id)
     if not obj:
@@ -114,14 +122,21 @@ def delete_user(user_id: int, db: Session = Depends(get_db)):
 # =========================
 # CRUD: events
 # =========================
-@app.get("/api/events", response_model=list[EventOut])
-def list_events(limit: int = 20, offset: int = 0, db: Session = Depends(get_db)):
-    limit = max(1, min(limit, 200))
-    offset = max(0, offset)
-    return db.query(Event).order_by(Event.event_date.desc(), Event.id.desc()).offset(offset).limit(limit).all()
+@app.get("/api/events", tags=["events"], response_model=list[EventOut])
+def list_events(
+    limit: int = 20, offset: int = 0, name: str | None = None,
+    status: Literal["planned", "open", "closed", "finished"] | None = None,
+    db: Session = Depends(get_db),
+):
+    query = db.query(Event)
+    if name is not None:
+        query = query.filter(Event.name.icontains(name, autoescape=True))
+    if status is not None:
+        query = query.filter(Event.status == status)
+    return query.order_by(Event.event_date.desc(), Event.id.desc()).offset(max(0, offset)).limit(max(1, min(limit, 200))).all()
 
 
-@app.get("/api/demo/events")
+@app.get("/api/demo/events", tags=["demo"])
 def list_demo_events(db: Session = Depends(get_db)):
     query = (
         select(
@@ -134,7 +149,7 @@ def list_demo_events(db: Session = Depends(get_db)):
     return db.execute(query).mappings().all()
 
 
-@app.get("/api/events/{event_id}/distances", response_model=list[DistanceOut])
+@app.get("/api/events/{event_id}/distances", tags=["events"], response_model=list[DistanceOut])
 def list_distances(event_id: int, db: Session = Depends(get_db)):
     if db.get(Event, event_id) is None:
         raise HTTPException(status_code=404, detail="event not found")
@@ -146,7 +161,7 @@ def list_distances(event_id: int, db: Session = Depends(get_db)):
     )
 
 
-@app.get("/api/events/{event_id}", response_model=EventOut)
+@app.get("/api/events/{event_id}", tags=["events"], response_model=EventOut)
 def get_event(event_id: int, db: Session = Depends(get_db)):
     obj = db.get(Event, event_id)
     if not obj:
@@ -154,7 +169,7 @@ def get_event(event_id: int, db: Session = Depends(get_db)):
     return obj
 
 
-@app.post("/api/events", response_model=EventOut, status_code=201)
+@app.post("/api/events", tags=["events"], response_model=EventOut, status_code=201)
 def create_event(payload: EventCreate, db: Session = Depends(get_db)):
     obj = Event(**payload.model_dump())
     db.add(obj)
@@ -167,7 +182,7 @@ def create_event(payload: EventCreate, db: Session = Depends(get_db)):
     return obj
 
 
-@app.patch("/api/events/{event_id}", response_model=EventOut)
+@app.patch("/api/events/{event_id}", tags=["events"], response_model=EventOut)
 def update_event(event_id: int, payload: EventUpdate, db: Session = Depends(get_db)):
     obj = db.get(Event, event_id)
     if not obj:
@@ -183,7 +198,7 @@ def update_event(event_id: int, payload: EventUpdate, db: Session = Depends(get_
     return obj
 
 
-@app.delete("/api/events/{event_id}", status_code=204)
+@app.delete("/api/events/{event_id}", tags=["events"], status_code=204)
 def delete_event(event_id: int, db: Session = Depends(get_db)):
     obj = db.get(Event, event_id)
     if not obj:
@@ -196,20 +211,27 @@ def delete_event(event_id: int, db: Session = Depends(get_db)):
 # =========================
 # CRUD: registrations
 # =========================
-@app.get("/api/registrations", response_model=list[RegistrationOut])
-def list_registrations(limit: int = 20, offset: int = 0, db: Session = Depends(get_db)):
-    limit = max(1, min(limit, 200))
-    offset = max(0, offset)
+@app.get("/api/registrations", tags=["registrations"], response_model=list[RegistrationOut])
+def list_registrations(
+    limit: int = 20, offset: int = 0, user_id: int | None = None, event_id: int | None = None,
+    distance_id: int | None = None, bib_number: int | None = None,
+    status: Literal["pending", "confirmed", "cancelled"] | None = None,
+    db: Session = Depends(get_db),
+):
+    filters = {Registration.user_id: user_id, Registration.event_id: event_id,
+               Registration.distance_id: distance_id, Registration.bib_number: bib_number,
+               Registration.status: status}
+    query = db.query(Registration).filter(*(column == value for column, value in filters.items() if value is not None))
     return (
-        db.query(Registration)
+        query
         .order_by(Registration.registration_date.desc().nullslast(), Registration.id.desc())
-        .offset(offset)
-        .limit(limit)
+        .offset(max(0, offset))
+        .limit(max(1, min(limit, 200)))
         .all()
     )
 
 
-@app.get("/api/registrations/{registration_id}", response_model=RegistrationOut)
+@app.get("/api/registrations/{registration_id}", tags=["registrations"], response_model=RegistrationOut)
 def get_registration(registration_id: int, db: Session = Depends(get_db)):
     obj = db.get(Registration, registration_id)
     if not obj:
@@ -229,7 +251,7 @@ def require_open_event(db: Session, event_id: int, distance_id: int) -> None:
         raise HTTPException(status_code=400, detail="invalid_event_distance")
 
 
-@app.post("/api/demo/registrations", response_model=RegistrationOut, status_code=201)
+@app.post("/api/demo/registrations", tags=["demo"], response_model=RegistrationOut, status_code=201)
 def register_from_form(payload: RegistrationFromForm, db: Session = Depends(get_db)):
     require_open_event(db, payload.event_id, payload.distance_id)
     # Сериализуем выдачу свободного номера с обычными вставками и пакетным импортом.
@@ -276,7 +298,7 @@ def register_from_form(payload: RegistrationFromForm, db: Session = Depends(get_
     return obj
 
 
-@app.post("/api/registrations", response_model=RegistrationOut, status_code=201)
+@app.post("/api/registrations", tags=["registrations"], response_model=RegistrationOut, status_code=201)
 def create_registration(payload: RegistrationCreate, db: Session = Depends(get_db)):
     require_open_event(db, payload.event_id, payload.distance_id)
     obj = Registration(**payload.model_dump())
@@ -290,7 +312,7 @@ def create_registration(payload: RegistrationCreate, db: Session = Depends(get_d
     return obj
 
 
-@app.patch("/api/registrations/{registration_id}", response_model=RegistrationOut)
+@app.patch("/api/registrations/{registration_id}", tags=["registrations"], response_model=RegistrationOut)
 def update_registration(registration_id: int, payload: RegistrationUpdate, db: Session = Depends(get_db)):
     obj = db.get(Registration, registration_id)
     if not obj:
@@ -306,7 +328,7 @@ def update_registration(registration_id: int, payload: RegistrationUpdate, db: S
     return obj
 
 
-@app.delete("/api/registrations/{registration_id}", status_code=204)
+@app.delete("/api/registrations/{registration_id}", tags=["registrations"], status_code=204)
 def delete_registration(registration_id: int, db: Session = Depends(get_db)):
     obj = db.get(Registration, registration_id)
     if not obj:
@@ -319,7 +341,7 @@ def delete_registration(registration_id: int, db: Session = Depends(get_db)):
 # =========================
 # Сложные SQL-запросы (отчёты/аналитика) + вызов функции БД
 # =========================
-@app.get("/api/reports/participants-results")
+@app.get("/api/reports/participants-results", tags=["reports"])
 def report_participants_results(event_id: int | None = None, distance_id: int | None = None, db: Session = Depends(get_db)):
     sql = "SELECT * FROM vw_participants_results WHERE 1=1"
     params: dict = {}
@@ -334,7 +356,7 @@ def report_participants_results(event_id: int | None = None, distance_id: int | 
     return rows
 
 
-@app.get("/api/reports/distance-statistics")
+@app.get("/api/reports/distance-statistics", tags=["reports"])
 def report_distance_statistics(event_id: int | None = None, db: Session = Depends(get_db)):
     sql = "SELECT * FROM vw_distance_statistics"
     params: dict = {}
@@ -345,7 +367,7 @@ def report_distance_statistics(event_id: int | None = None, db: Session = Depend
     return db.execute(text(sql), params).mappings().all()
 
 
-@app.get("/api/reports/financial")
+@app.get("/api/reports/financial", tags=["reports"])
 def report_financial(event_id: int | None = None, db: Session = Depends(get_db)):
     sql = "SELECT * FROM vw_financial_report"
     params: dict = {}
@@ -433,6 +455,8 @@ def batch_import(payload: BatchImportRequest, db: Session = Depends(get_db)):
         )
         db.commit()
     return {"status": "ok", "inserted": len(items), "run_id": run_id}
+
+app.include_router(make_crud_router(get_db))
 
 app.mount(
     "/demo",
